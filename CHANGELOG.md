@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+
+- A window whose app exits (crash, `System.exit`, a Play license check that sends the user to the store) no longer stays black forever: `launch` closes it once the Android display is left empty and shows a macOS notification.
+- Windows that ignore SIGTERM after their display empties are stopped with SIGHUP, by `launch`, by the launcher and by the MCP `close_app` tool.
+
 ## [0.1.1] - 2026-10-11
 
 ### Added

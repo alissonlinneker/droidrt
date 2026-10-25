@@ -16,6 +16,7 @@ import logging
 import os
 import queue
 import secrets
+import signal
 import socket
 import socketserver
 import subprocess
@@ -1042,6 +1043,18 @@ class FlowScopeTest(unittest.TestCase):
                                  "steps": [{"press": "back"}]})
         self.assertEqual(res["saved"], "com.whatsapp/say_hi.json")
         self.assertTrue((self.base / "com.whatsapp" / "say_hi.json").is_file())
+
+
+class TerminateTest(unittest.TestCase):
+    def test_window_ignoring_sigterm_is_hung_up(self):
+        proc = subprocess.Popen(["/bin/sh", "-c", "trap '' TERM; sleep 30 & wait"])
+        try:
+            time.sleep(0.3)  # let the trap be set
+            self.assertTrue(DeviceManager._terminate(proc.pid, proc, wait=0.5))
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+        self.assertEqual(proc.wait(timeout=5), -signal.SIGHUP)
 
 
 class RedactionTest(unittest.TestCase):

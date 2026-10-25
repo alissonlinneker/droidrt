@@ -19,6 +19,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import zipfile
 from pathlib import Path
@@ -54,6 +55,8 @@ DISPLAY = os.environ.get("DROIDRT_DISPLAY", "720x1560/320")
 RESIZABLE = os.environ.get("DROIDRT_RESIZABLE", "0") == "1"
 IDLE_GRACE = int(os.environ.get("DROIDRT_IDLE_GRACE", "120"))
 MAX_FPS = os.environ.get("DROIDRT_MAX_FPS", "30")
+# Seconds between checks of a window's Android display (see watch_display()).
+WATCH_INTERVAL = 3.0
 BOOT_TIMEOUT = 240
 # Default for any external command; long operations pass their own timeout.
 CMD_TIMEOUT = 120
@@ -167,6 +170,14 @@ def locked(name: str, shared: bool = False, timeout: float = CMD_TIMEOUT):
 
 def log(msg: str) -> None:
     print(f"droidrt: {msg}", file=sys.stderr, flush=True)
+
+
+def notify(msg: str) -> None:
+    """Best effort macOS notification. The text goes through argv, never into the script."""
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
+        subprocess.run(["/usr/bin/osascript", "-e", "on run argv", "-e",
+                        'display notification (item 1 of argv) with title "droidrt"', "-e", "end run", msg],
+                       stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
 
 
 # ---------------------------------------------------------------- VM lifecycle
@@ -718,7 +729,7 @@ def launch(package: str, title: str | None) -> int:
         state["stopping"] = True
         window = state["window"]
         if window is not None and window.poll() is None:
-            window.terminate()
+            stop_window(window)
         elif state["abortable"] and not state["spawning"]:
             raise Interrupted("stopped by signal")
 
@@ -797,21 +808,102 @@ def window_command(package: str, title: str | None, resizable: bool = RESIZABLE)
             "--stay-awake", f"--max-fps={MAX_FPS}"]
 
 
+def stop_window(window: subprocess.Popen, grace: float = 3.0) -> None:
+    """Ask scrcpy to quit with SIGTERM, then SIGHUP if it is still up after `grace` seconds.
+
+    scrcpy turns SIGTERM into a quit event, but a window whose display is left
+    empty can stop reacting to it; SIGHUP is not handled by scrcpy and ends it.
+    The device server then sees its socket close and removes the display.
+    Safe to call from a signal handler: the fallback runs on a timer thread.
+    """
+    window.terminate()
+
+    def hang_up():
+        if window.poll() is None:
+            with contextlib.suppress(OSError):
+                window.send_signal(signal.SIGHUP)
+
+    timer = threading.Timer(grace, hang_up)
+    timer.daemon = True
+    timer.start()
+
+
+def display_id_in(log_text: str) -> int | None:
+    """Id of the virtual display scrcpy created, from its log ("New display: ... (id=2)")."""
+    found = re.findall(r"New display: \S+ \(id=(\d+)\)", log_text)
+    return int(found[-1]) if found else None
+
+
+def display_task_count(stack_list: str, display_id: int) -> int:
+    """Tasks on one display in `cmd activity stack list`; "unknown" placeholders do not count."""
+    count, current = 0, None
+    for line in stack_list.splitlines():
+        m = re.match(r"RootTask id=\d+ .*\bdisplayId=(\d+)\b", line)
+        if m:
+            current = int(m.group(1))
+        elif current == display_id and re.match(r"\s+taskId=\d+: (?!unknown\b)\S", line):
+            count += 1
+    return count
+
+
+def watch_display(window: subprocess.Popen, log_path: Path, offset: int, stop: threading.Event,
+                  title: str, max_polls: int | None = None) -> bool:
+    """Close the window once its Android display is left empty; return True if it did.
+
+    An app that exits (crash, System.exit, a license check sending the user to the
+    Play Store which is then closed) leaves its virtual display without any task,
+    and scrcpy keeps showing a black window forever. Two empty checks in a row
+    close the window once the app was seen on it; an app that dies before the
+    first check gets a longer grace, four checks, so a slow start is not cut short.
+    """
+    display, seen, empty, polls = None, False, 0, 0
+    while not stop.wait(WATCH_INTERVAL) and window.poll() is None:
+        polls += 1
+        if max_polls is not None and polls > max_polls:
+            return False
+        if display is None:
+            with contextlib.suppress(OSError), open(log_path, "rb") as f:
+                f.seek(offset)
+                display = display_id_in(f.read(1 << 20).decode("utf-8", "replace"))
+            continue
+        try:
+            tasks = display_task_count(adb("shell", "cmd", "activity", "stack", "list", timeout=15), display)
+        except (DroidError, subprocess.SubprocessError, OSError):
+            continue
+        if tasks:
+            seen, empty = True, 0
+        else:
+            empty += 1
+            if empty >= (2 if seen else 4):  # several checks in a row: not a transition
+                log(f"{title} left its display, closing the window")
+                notify(f"{title} closed itself. Check ~/Library/Logs/droidrt for details.")
+                stop_window(window)
+                return True
+    return False
+
+
 def run_window(package: str, title: str | None, state: dict | None = None) -> int:
     """Run scrcpy until the window closes. `state` lets launch()'s SIGTERM handler reach it."""
     state = state if state is not None else {"stopping": False, "spawning": False, "window": None}
-    with open(LOG_DIR / f"{package}.log", "ab") as out:
+    log_path = LOG_DIR / f"{package}.log"
+    with open(log_path, "ab") as out:
+        offset = out.tell()
         state["spawning"] = True
         try:
             window = subprocess.Popen(window_command(package, title), stdin=subprocess.DEVNULL, stdout=out, stderr=out)
             state["window"] = window
         finally:
             state["spawning"] = False
+        stop = threading.Event()
+        watcher = threading.Thread(target=watch_display, args=(window, log_path, offset, stop, title or package),
+                                   daemon=True)
+        watcher.start()
         try:
             if state["stopping"]:  # SIGTERM arrived while scrcpy was being spawned
-                window.terminate()
+                stop_window(window)
             return window.wait()
         finally:
+            stop.set()
             state["window"] = None
 
 
