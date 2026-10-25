@@ -64,6 +64,7 @@ These cannot be solved by droidrt or by any other Android setup on a Mac:
 | Only 32-bit ARM code (`armeabi-v7a`) | Apple Silicon cannot execute AArch32, and the arm64 image has no translation layer | `droidrt install` refuses the app with a clear message |
 | Only x86 or x86_64 code | The arm64 images have no x86 to ARM translation | Install refused or the app fails to load its libraries |
 | Play Integrity `DEVICE` or `STRONG` | The emulator has no hardware backed attestation, so Google returns an empty verdict | Banking apps and games with anti-cheat refuse to run or to log in |
+| Play license check (for example PairIP) on a sideloaded APK | The app asks Google Play whether this account got it from the store, and an APK installed by hand fails the check | The app closes itself or opens the Play Store paywall. Sign in to the Play Store and install the app from there (`droidrt store`) |
 | DRM video | Without a TEE only Widevine L3 exists | Streaming is blocked or limited to SD |
 | `FLAG_SECURE` screens | Secure surfaces are not captured by the virtual display | The protected screen appears black |
 | NFC, real Bluetooth, telephony, SMS | No equivalent hardware is passed through to the VM | Features are missing or report no hardware |
