@@ -19,6 +19,22 @@ application-icon-160:'res/mipmap-anydpi-v26/ic_launcher.xml'
 launchable-activity: name='com.whatsapp.Main'  label='' icon=''
 """
 
+SCRCPY_LOG = """[server] INFO: Device: [Google] google sdk_gphone64_arm64 (Android 17)
+[server] INFO: New display: 720x1560/320 (id=2)
+[server] INFO: Starting app "WhatsApp" [com.whatsapp] on display 2...
+"""
+
+STACK_LIST = """RootTask id=14 bounds=[0,0][720,1560] displayId=3 userId=0
+ configuration={1.0 [en_US] winConfig={ mBounds=Rect(0, 0 - 720, 1560) }}
+  taskId=14: com.android.vending/.MainActivity bounds=[0,0][720,1560] userId=0 visible=true
+
+RootTask id=1 bounds=[0,0][1080,2400] displayId=0 userId=0
+  taskId=4: com.google.android.apps.nexuslauncher/.NexusLauncherActivity bounds=[0,0][1080,2400] userId=0 visible=true
+
+RootTask id=3 bounds=[0,0][1080,2400] displayId=0 userId=0
+  taskId=0: unknown bounds=[0,0][1080,2400] userId=0 visible=false
+"""
+
 WEBCAMS = """List of web cameras connected to the computer:
  Camera 'webcam0' is connected to device 'AAAA0000-0001' on channel 0 using pixel format 'YV12'
  Camera 'webcam1' is connected to device 'BBBB0000-0002' on channel 0 using pixel format 'YV12'
@@ -108,6 +124,68 @@ class WindowTests(unittest.TestCase):
         self.assertIn("--flex-display", flex)
         self.assertIn("--new-display=360x780/160", flex)
         self.assertEqual(flex[flex.index("--window-title") + 1], "Example")
+
+    def test_display_id_comes_from_the_scrcpy_log(self):
+        self.assertEqual(droidrt.display_id_in(SCRCPY_LOG), 2)
+        self.assertIsNone(droidrt.display_id_in("[server] INFO: Device: x\n"))
+
+    def test_display_tasks_ignore_other_displays_and_placeholders(self):
+        self.assertEqual(droidrt.display_task_count(STACK_LIST, 3), 1)
+        self.assertEqual(droidrt.display_task_count(STACK_LIST, 2), 0)
+        self.assertEqual(droidrt.display_task_count(STACK_LIST, 0), 1)  # "unknown" is not a task
+
+
+class DisplayWatchTests(unittest.TestCase):
+    def watch(self, stack_lists, log=SCRCPY_LOG):
+        window = mock.Mock()
+        window.poll.return_value = None
+        lists = list(stack_lists)
+
+        def fake_adb(*args, **kwargs):
+            return lists.pop(0) if len(lists) > 1 else lists[0]
+
+        stop = threading.Event()
+        with tempfile.TemporaryDirectory() as tmp, \
+             mock.patch.object(droidrt, "adb", side_effect=fake_adb), \
+             mock.patch.object(droidrt, "notify") as notify, \
+             mock.patch.object(droidrt, "WATCH_INTERVAL", 0.01):
+            path = Path(tmp) / "app.log"
+            path.write_text("[server] INFO: New display: 720x1560/320 (id=5)\n")
+            offset = path.stat().st_size
+            with open(path, "a") as f:
+                f.write(log)
+            closed = droidrt.watch_display(window, path, offset, stop, "Example", max_polls=8)
+        return closed, window, notify
+
+    def test_window_closes_after_the_app_leaves_its_display(self):
+        app = "RootTask id=9 displayId=2 userId=0\n  taskId=9: org.example/.Main bounds=[0,0][1,1]\n"
+        closed, window, notify = self.watch([app, app, STACK_LIST])
+        self.assertTrue(closed)
+        window.terminate.assert_called_once()
+        notify.assert_called_once()
+
+    def test_window_stays_while_the_app_is_on_its_display(self):
+        app = "RootTask id=9 displayId=2 userId=0\n  taskId=9: org.example/.Main bounds=[0,0][1,1]\n"
+        closed, window, _ = self.watch([app])
+        self.assertFalse(closed)
+        window.terminate.assert_not_called()
+
+    def test_app_that_dies_before_the_first_check_is_closed_after_a_grace(self):
+        closed, window, _ = self.watch([STACK_LIST])
+        self.assertTrue(closed)
+        window.terminate.assert_called_once()
+
+    def test_slow_start_is_not_cut_short(self):
+        app = "RootTask id=9 displayId=2 userId=0\n  taskId=9: org.example/.Main bounds=[0,0][1,1]\n"
+        closed, window, _ = self.watch([STACK_LIST, STACK_LIST, STACK_LIST, app])
+        self.assertFalse(closed)
+        window.terminate.assert_not_called()
+
+    def test_display_id_from_an_older_run_is_ignored(self):
+        old = "RootTask id=9 displayId=5 userId=0\n  taskId=9: org.example/.Main bounds=[0,0][1,1]\n"
+        closed, window, _ = self.watch([old, STACK_LIST], log="[server] INFO: Device: x\n")
+        self.assertFalse(closed)
+        window.terminate.assert_not_called()
 
 
 class LocationTests(unittest.TestCase):
@@ -489,6 +567,17 @@ class LaunchTests(StateDirTestCase):
         self.assertLess(time.monotonic() - t0, 10)
         self.assertIn(code, (0, -signal.SIGTERM))  # the TERM may land before the trap is set
         self.assertIsNone(state["window"])
+
+    def test_window_ignoring_sigterm_is_hung_up(self):
+        window = droidrt.subprocess.Popen(["/bin/sh", "-c", "trap '' TERM; sleep 30 & wait"])
+        try:
+            REAL_SLEEP(0.3)  # let the trap be set
+            droidrt.stop_window(window, grace=0.5)
+            code = window.wait(timeout=10)
+        finally:
+            if window.poll() is None:
+                window.kill()
+        self.assertEqual(code, -signal.SIGHUP)
 
     def test_invalid_package_is_rejected(self):
         with self.assertRaises(droidrt.DroidError):

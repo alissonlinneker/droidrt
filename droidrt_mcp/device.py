@@ -411,25 +411,27 @@ class DeviceManager:
 
     @staticmethod
     def _terminate(pid: int, proc: subprocess.Popen | None = None, wait: float = 5) -> bool:
-        """SIGTERM only: SIGINT is ignored by background scrcpy and SIGKILL can wedge
-        the scrcpy server inside the VM."""
-        try:
-            os.kill(pid, signal.SIGTERM)
-        except ProcessLookupError:
-            return True
-        except PermissionError:
-            return False
-        deadline = time.monotonic() + wait
-        while time.monotonic() < deadline:
-            if proc is not None:
-                if proc.poll() is not None:
-                    return True
-            else:
-                try:
-                    os.kill(pid, 0)
-                except ProcessLookupError:
-                    return True
-            time.sleep(0.1)
+        """SIGTERM, then SIGHUP for a window that ignores it (scrcpy can, once its
+        display is left empty). Never SIGINT, which background scrcpy ignores, and
+        never SIGKILL, which can wedge the scrcpy server inside the VM."""
+        for sig, limit in ((signal.SIGTERM, wait), (signal.SIGHUP, 3)):
+            try:
+                os.kill(pid, sig)
+            except ProcessLookupError:
+                return True
+            except PermissionError:
+                return False
+            deadline = time.monotonic() + limit
+            while time.monotonic() < deadline:
+                if proc is not None:
+                    if proc.poll() is not None:
+                        return True
+                else:
+                    try:
+                        os.kill(pid, 0)
+                    except ProcessLookupError:
+                        return True
+                time.sleep(0.1)
         return False
 
     def close_app(self, pkg: str) -> dict:
