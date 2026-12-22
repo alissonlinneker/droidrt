@@ -181,6 +181,12 @@ class DisplayWatchTests(unittest.TestCase):
         self.assertFalse(closed)
         window.terminate.assert_not_called()
 
+    def test_unrecognized_task_list_never_closes_the_window(self):
+        for output in ("", "Error: unknown command 'stack'\n", "Stack id=1 displayId=2 userId=0\n"):
+            closed, window, _ = self.watch([output])
+            self.assertFalse(closed, output)
+            window.terminate.assert_not_called()
+
     def test_display_id_from_an_older_run_is_ignored(self):
         old = "RootTask id=9 displayId=5 userId=0\n  taskId=9: org.example/.Main bounds=[0,0][1,1]\n"
         closed, window, _ = self.watch([old, STACK_LIST], log="[server] INFO: Device: x\n")

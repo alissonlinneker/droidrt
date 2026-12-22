@@ -867,10 +867,14 @@ def watch_display(window: subprocess.Popen, log_path: Path, offset: int, stop: t
                 display = display_id_in(f.read(1 << 20).decode("utf-8", "replace"))
             continue
         try:
-            tasks = display_task_count(adb("shell", "cmd", "activity", "stack", "list", timeout=15), display)
+            stacks = adb("shell", "cmd", "activity", "stack", "list", timeout=15)
         except (DroidError, subprocess.SubprocessError, OSError):
             continue
-        if tasks:
+        # The launcher on display 0 is always listed: without any RootTask the output is
+        # an error or another Android version's format, not proof of an empty display.
+        if "RootTask id=" not in stacks:
+            continue
+        if display_task_count(stacks, display):
             seen, empty = True, 0
         else:
             empty += 1
