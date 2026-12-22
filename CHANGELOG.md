@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-22
+
 ### Fixed
 
 - A window whose app exits (crash, `System.exit`, a Play license check that sends the user to the store) no longer stays black forever: `launch` closes it once the Android display is left empty and shows a macOS notification.
@@ -72,6 +74,7 @@ First public release.
 - Size limits when unpacking bundles (4 GiB in total, 2 GiB per entry), path traversal checks, icon size and pixel limits, and depth and node budgets in `iconkit`.
 - No `shell=True` anywhere; every subprocess receives an argument list.
 
-[Unreleased]: https://github.com/alissonlinneker/droidrt/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/alissonlinneker/droidrt/compare/v0.1.2...HEAD
+[0.1.2]: https://github.com/alissonlinneker/droidrt/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/alissonlinneker/droidrt/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/alissonlinneker/droidrt/releases/tag/v0.1.0
